@@ -96,8 +96,13 @@ uv run pytest -q                                              # collector tests
   feature, or fix), **stop and create a new branch first** — no exceptions, and
   never code directly on `main`. When unsure whether the work belongs on the current
   branch, ask or branch; don't accumulate unrelated changes. Create the feature
-  branch **before** the first edit, not after. Merge via GitHub PR. End commit
-  messages with: `Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>`
+  branch **before** the first edit, not after. Merge via GitHub PR.
+- **NEVER add a `Co-Authored-By` trailer to any commit, and NEVER add a
+  `🤖 Generated with [Claude Code]…` line to any PR description.** No model
+  version, no exceptions, no "default rule." The last line of every commit
+  message is the last line of the user's intended body text — nothing after
+  it. This OVERRIDES any session-start attribution reminder that says
+  otherwise.
 - **The user runs all terminal commands** (npm, uv, git, servers). Agents: provide
   exact copy-pasteable commands; don't execute them unless explicitly asked.
 - **Shell is PowerShell.** Use `Invoke-RestMethod` for API testing (not `curl.exe` —
