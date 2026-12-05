@@ -558,33 +558,140 @@ def _list_printers(session: winrm.Session) -> list[dict]:
     ]
 
 
+_VERIFY_PRESENT = "present"
+_VERIFY_ABSENT = "absent"
+
+
+def _verify_printer_step(
+    session: winrm.Session, printer_name: str, name: str
+) -> dict:
+    """One verification step: 'present' or 'absent'. Matches on `.Name -eq` rather
+    than `Get-Printer -Name`, because `-Name` treats `[]` as wildcards and a
+    display name that happens to contain brackets would never match."""
+    return {
+        "name": name,
+        **_ps(
+            session,
+            f"if (Get-Printer -ErrorAction SilentlyContinue | "
+            f"Where-Object {{ $_.Name -eq {_psstr(printer_name)} }}) "
+            f"{{ '{_VERIFY_PRESENT}' }} else {{ '{_VERIFY_ABSENT}' }}",
+        ),
+    }
+
+
+def _step_absent(step: dict) -> bool:
+    return _VERIFY_ABSENT in (step.get("stdout") or "")
+
+
 def _remove_printer(session: winrm.Session, printer_name: str) -> list[dict]:
-    # Remove the printer AND its port if no other printer still uses it (a plain
-    # Remove-Printer leaves the TCP/IP port behind).
-    steps = [
+    """Remove a printer with a three-rung ladder, because `Remove-Printer` returns
+    exit 0 on "Not connected" / Copy-X orphan entries without actually deleting
+    them (the WMI printer provider silently no-ops when the port is unreachable or
+    the registry entry is half-dead). Each rung only runs if the previous didn't
+    finish the job; the port is swept up at the end, once the printer is gone.
+
+      1. purge the queue (Remove-PrintJob) so pending jobs don't pin it,
+         then Remove-Printer (the usual, fast path)
+      2. rundll32 printui.dll,PrintUIEntry /dl — the UI's own removal path, which
+         clears orphan entries the cmdlet leaves alone
+      3. stop Spooler, delete the HKLM Printers key, start Spooler — last resort
+         for an entry that printui.dll also refuses
+    """
+    steps: list[dict] = []
+    name_ps = _psstr(printer_name)
+
+    # Up-front probe: capture the port name so the final cleanup step can target
+    # it exactly. One stdout line; empty if the printer isn't there.
+    probe = _ps(
+        session,
+        f"(Get-Printer -ErrorAction SilentlyContinue | "
+        f"Where-Object {{ $_.Name -eq {name_ps} }}).PortName",
+    )
+    steps.append({"name": "probe-port", **probe})
+    port_name = (probe.get("stdout") or "").splitlines()[0].strip() if probe.get("stdout") else ""
+
+    # Rung 1: purge pending jobs, then Remove-Printer.
+    steps.append(
         {
             "name": "remove-printer",
             **_ps_checked(
                 session,
-                f"$p = Get-Printer -Name {_psstr(printer_name)} -ErrorAction SilentlyContinue; "
-                f"if ($p) {{ $port = $p.PortName; Remove-Printer -Name {_psstr(printer_name)}; "
-                f"if ($port -and -not (Get-Printer | Where-Object {{ $_.PortName -eq $port }})) "
-                f"{{ Remove-PrinterPort -Name $port -ErrorAction SilentlyContinue }} }} "
-                f"else {{ Write-Output 'not-found' }}",
-            ),
-        }
-    ]
-    steps.append(
-        {
-            "name": "verify-removed",
-            **_ps(
-                session,
-                f"if (Get-Printer -Name {_psstr(printer_name)} -ErrorAction SilentlyContinue) "
-                f"{{ 'present' }} else {{ 'absent' }}",
+                f"$p = Get-Printer -ErrorAction SilentlyContinue | "
+                f"Where-Object {{ $_.Name -eq {name_ps} }}; "
+                f"if ($p) {{ "
+                f"Get-PrintJob -PrinterName {name_ps} -ErrorAction SilentlyContinue | "
+                f"ForEach-Object {{ Remove-PrintJob -InputObject $_ -ErrorAction SilentlyContinue }}; "
+                f"Remove-Printer -Name {name_ps} -ErrorAction SilentlyContinue "
+                f"}} else {{ Write-Output 'not-found' }}",
             ),
         }
     )
-    return steps
+    steps.append(_verify_printer_step(session, printer_name, "verify-removed"))
+    if _step_absent(steps[-1]):
+        return steps + _remove_port_steps(session, port_name)
+
+    # Rung 2: printui.dll /dl. The UI's own path. /q suppresses prompts (shouldn't
+    # appear over WinRM anyway, but belt-and-braces).
+    steps.append(
+        {
+            "name": "remove-printer-printui",
+            **_ps(
+                session,
+                f"rundll32.exe printui.dll,PrintUIEntry /dl /n {name_ps} /q; "
+                # printui returns before the spooler finishes the delete; poll briefly.
+                f"$deadline = (Get-Date).AddSeconds(10); "
+                f"while ((Get-Date) -lt $deadline -and "
+                f"(Get-Printer -ErrorAction SilentlyContinue | "
+                f"Where-Object {{ $_.Name -eq {name_ps} }})) "
+                f"{{ Start-Sleep -Milliseconds 500 }}",
+            ),
+        }
+    )
+    steps.append(_verify_printer_step(session, printer_name, "verify-removed-printui"))
+    if _step_absent(steps[-1]):
+        return steps + _remove_port_steps(session, port_name)
+
+    # Rung 3: spooler-cycle + registry wipe. The registry subkey under Printers IS
+    # the printer's display name. Stop-Service / Start-Service are synchronous, so
+    # no extra wait is needed.
+    steps.append(
+        {
+            "name": "remove-printer-spooler-reset",
+            **_ps_checked(
+                session,
+                f"Stop-Service -Name Spooler -Force; "
+                f"$key = 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Print\\Printers\\' + "
+                f"{name_ps}; "
+                f"if (Test-Path -LiteralPath $key) "
+                f"{{ Remove-Item -LiteralPath $key -Recurse -Force }}; "
+                f"Start-Service -Name Spooler",
+            ),
+        }
+    )
+    steps.append(
+        _verify_printer_step(session, printer_name, "verify-removed-spooler-reset")
+    )
+    return steps + _remove_port_steps(session, port_name)
+
+
+def _remove_port_steps(session: winrm.Session, port_name: str) -> list[dict]:
+    """Delete the TCP/IP port the removed printer was using, iff no OTHER printer
+    still references it. No port name captured (printer was already gone, or probe
+    failed) → no step."""
+    if not port_name:
+        return []
+    return [
+        {
+            "name": "remove-port",
+            **_ps(
+                session,
+                f"if (-not (Get-Printer -ErrorAction SilentlyContinue | "
+                f"Where-Object {{ $_.PortName -eq {_psstr(port_name)} }})) "
+                f"{{ Remove-PrinterPort -Name {_psstr(port_name)} "
+                f"-ErrorAction SilentlyContinue }}",
+            ),
+        }
+    ]
 
 
 # ---------------- Orchestration ----------------
@@ -635,7 +742,13 @@ def run_install(config: Config, token: str, job: dict) -> dict:
 
         def _do_remove(session, _prof):
             steps = _remove_printer(session, name)
-            gone = "absent" in (steps[-1].get("stdout") or "")
+            # A later `remove-port` step can trail the verify, so scan for any
+            # `verify-removed*` that reported absent (the ladder stops at the
+            # first that does, but we don't want to assume `steps[-1]` is it).
+            gone = any(
+                s.get("name", "").startswith("verify-removed") and _step_absent(s)
+                for s in steps
+            )
             return {"outcome": "removed" if gone else "verify-failed", "steps": steps}
 
         return _with_session(config, ip, _do_remove)
