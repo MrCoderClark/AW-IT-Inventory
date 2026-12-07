@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 
 import { db } from "./index";
 import { notifyInstallResult } from "./notifications";
@@ -409,7 +409,9 @@ export type PrinterPrefillOption = {
   model: string | null;
 };
 
-/** Printer assets with an IP, to prefill the install form (name/host). */
+/** Printer assets with an IP, to prefill the install form (name/host). Printers
+ * in `storage` are excluded — a boxed-up spare should never show up as an install
+ * target, even though the row still has an IP recorded from its last deployment. */
 export async function getPrinterPrefillOptions(): Promise<PrinterPrefillOption[]> {
   const rows = await db
     .select({
@@ -421,7 +423,7 @@ export async function getPrinterPrefillOptions(): Promise<PrinterPrefillOption[]
     })
     .from(assets)
     .innerJoin(printerDetails, eq(printerDetails.assetId, assets.id))
-    .where(eq(assets.type, "Printer"))
+    .where(and(eq(assets.type, "Printer"), ne(assets.status, "storage")))
     .orderBy(assets.name);
   return rows.map((r) => ({
     assetId: r.assetId,
