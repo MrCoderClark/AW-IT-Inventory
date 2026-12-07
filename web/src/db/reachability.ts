@@ -1,6 +1,6 @@
 import "server-only";
 
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, sql } from "drizzle-orm";
 
 import { db } from "./index";
 import {
@@ -44,13 +44,16 @@ export type PrinterTarget = { assetId: string; ipAddress: string };
 /**
  * Every manually-entered printer to check (AC-6). A printer's IP is required in
  * `printer_details`, so any printer asset with a detail row is a target.
+ * Printers in `storage` are skipped — a boxed spare is not plugged in, so
+ * probing its old IP either times out (noise) or hits whichever device has since
+ * taken that address (false reachability).
  */
 export async function listPrinterTargets(): Promise<PrinterTarget[]> {
   const rows = await db
     .select({ assetId: printerDetails.assetId, ipAddress: printerDetails.ipAddress })
     .from(printerDetails)
     .innerJoin(assets, eq(assets.id, printerDetails.assetId))
-    .where(eq(assets.type, "Printer"));
+    .where(and(eq(assets.type, "Printer"), ne(assets.status, "storage")));
   return rows.filter((r) => r.ipAddress && r.ipAddress.trim().length > 0);
 }
 

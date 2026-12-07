@@ -490,7 +490,16 @@ export function PrinterDetail({
             </Button>
           )}
           {canScan && (
-            <Button variant="outline" onClick={runCheck} disabled={isChecking}>
+            <Button
+              variant="outline"
+              onClick={runCheck}
+              disabled={isChecking || asset.status === "storage"}
+              title={
+                asset.status === "storage"
+                  ? "This printer is in storage — change its status to run a check."
+                  : undefined
+              }
+            >
               {isChecking ? (
                 <Loader2 className="size-4 animate-spin" />
               ) : (

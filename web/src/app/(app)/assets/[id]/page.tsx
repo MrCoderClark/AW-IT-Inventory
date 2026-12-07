@@ -23,9 +23,9 @@ import { getInstalledSoftware } from "@/db/software";
 import {
   getLatestPrinterList,
   getPrinterPrefillOptions,
+  listInstallablePrinterPackages,
   listInstallJobsForAssetTag,
 } from "@/db/printer-install";
-import { listPrinterPackages } from "@/lib/printer-packages";
 import { listDeploymentsForAssetTag } from "@/db/software-deploy";
 import { listSoftwarePackages } from "@/db/software-packages";
 import { listRemoteSessionsForAsset } from "@/db/remote-sessions";
@@ -133,7 +133,7 @@ export default async function Page({ params }: PageProps<"/assets/[id]">) {
       getInstalledSoftware(id),
       getAssetAssignmentHistory(id),
       listInstallJobsForAssetTag(id),
-      canInstall ? listPrinterPackages() : Promise.resolve([]),
+      canInstall ? listInstallablePrinterPackages() : Promise.resolve([]),
       canInstall ? getPrinterPrefillOptions() : Promise.resolve([]),
       canInstall ? getLatestPrinterList(id) : Promise.resolve(null),
       getComplianceStatus(id),

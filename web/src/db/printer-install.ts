@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 
 import { db } from "./index";
 import { notifyInstallResult } from "./notifications";
@@ -16,6 +16,10 @@ import {
   type PrinterInstallResult,
   type PrinterPackageSnapshot,
 } from "./schema";
+import {
+  listPrinterPackages,
+  type PrinterPackage,
+} from "@/lib/printer-packages";
 
 /**
  * The remote printer-install queue (spec 20). Same outbound-only, atomic-claim /
@@ -409,7 +413,9 @@ export type PrinterPrefillOption = {
   model: string | null;
 };
 
-/** Printer assets with an IP, to prefill the install form (name/host). */
+/** Printer assets with an IP, to prefill the install form (name/host). Printers
+ * in `storage` are excluded — a boxed-up spare should never show up as an install
+ * target, even though the row still has an IP recorded from its last deployment. */
 export async function getPrinterPrefillOptions(): Promise<PrinterPrefillOption[]> {
   const rows = await db
     .select({
@@ -421,7 +427,7 @@ export async function getPrinterPrefillOptions(): Promise<PrinterPrefillOption[]
     })
     .from(assets)
     .innerJoin(printerDetails, eq(printerDetails.assetId, assets.id))
-    .where(eq(assets.type, "Printer"))
+    .where(and(eq(assets.type, "Printer"), ne(assets.status, "storage")))
     .orderBy(assets.name);
   return rows.map((r) => ({
     assetId: r.assetId,
@@ -430,4 +436,43 @@ export async function getPrinterPrefillOptions(): Promise<PrinterPrefillOption[]
     ip: r.ip,
     model: r.model,
   }));
+}
+
+/**
+ * Driver packages visible on the install dialog. A package is hidden when every
+ * printer asset with its model is in `storage` (so the fleet is holding only
+ * spares of that model). A package stays visible when: no printer of that model
+ * exists yet (first install of a new model), or at least one deployed/online/
+ * maintenance printer of that model exists. Model-less packages are always
+ * visible. Match is case-insensitive on trimmed `model` — H2Tecs's convention
+ * is one driver per model string.
+ */
+export async function listInstallablePrinterPackages(): Promise<PrinterPackage[]> {
+  const packages = await listPrinterPackages();
+  if (packages.length === 0) return packages;
+
+  const rows = await db
+    .select({ model: assets.model, status: assets.status })
+    .from(assets)
+    .where(eq(assets.type, "Printer"));
+
+  // model key -> set of statuses present for that model
+  const statusesByModel = new Map<string, Set<string>>();
+  for (const r of rows) {
+    if (!r.model) continue;
+    const key = r.model.trim().toLowerCase();
+    if (!key) continue;
+    const set = statusesByModel.get(key) ?? new Set<string>();
+    set.add(r.status);
+    statusesByModel.set(key, set);
+  }
+
+  return packages.filter((p) => {
+    const key = p.model.trim().toLowerCase();
+    if (!key) return true; // package has no model → can't tie it to printers
+    const statuses = statusesByModel.get(key);
+    if (!statuses || statuses.size === 0) return true; // no printers of this model
+    for (const s of statuses) if (s !== "storage") return true; // at least one live printer
+    return false; // every printer of this model is in storage
+  });
 }
