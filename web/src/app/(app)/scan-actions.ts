@@ -2,6 +2,9 @@
 
 import { revalidatePath } from "next/cache";
 
+import { and, eq } from "drizzle-orm";
+
+import { db } from "@/db/index";
 import {
   cancelPendingJob,
   enqueueScan,
@@ -10,6 +13,7 @@ import {
   resolveAllTargets,
   resolveAssetTargets,
 } from "@/db/scan";
+import { assets } from "@/db/schema";
 import { getCurrentUser, hasPermission } from "@/lib/auth/session";
 import type { ActionResult } from "@/lib/data";
 
@@ -121,6 +125,20 @@ export async function pollScanJob(
 export async function runPrinterCheckAction(tag: unknown): Promise<ActionResult> {
   if (typeof tag !== "string" || !tag) {
     return { ok: false, error: "Missing printer." };
+  }
+  // A printer in storage is boxed up; a manual probe would either time out or
+  // hit whichever device has since taken its old IP. Refuse rather than enqueue
+  // noise. The scheduled sweep already skips storage printers (listPrinterTargets).
+  const [row] = await db
+    .select({ status: assets.status })
+    .from(assets)
+    .where(and(eq(assets.tag, tag), eq(assets.type, "Printer")))
+    .limit(1);
+  if (row?.status === "storage") {
+    return {
+      ok: false,
+      error: "This printer is in storage. Set its status to deployed before running a check.",
+    };
   }
   return requestScan("selected", [tag]);
 }

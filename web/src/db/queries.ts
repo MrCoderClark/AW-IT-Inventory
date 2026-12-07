@@ -283,7 +283,9 @@ function toReachability(row: {
   };
 }
 
-/** Reachability rollups for every printer, keyed by asset tag (spec 12, AC-8). */
+/** Reachability rollups for every printer, keyed by asset tag (spec 12, AC-8).
+ *  Printers in `storage` are excluded so the badge column doesn't render a stale
+ *  "Reachable" from history that predates the storage change. */
 export async function getPrinterReachabilityMap(): Promise<
   Record<string, AssetReachability>
 > {
@@ -297,7 +299,8 @@ export async function getPrinterReachabilityMap(): Promise<
       errorState: printerStatus.errorState,
     })
     .from(printerStatus)
-    .innerJoin(assets, eq(assets.id, printerStatus.assetId));
+    .innerJoin(assets, eq(assets.id, printerStatus.assetId))
+    .where(ne(assets.status, "storage"));
   const out: Record<string, AssetReachability> = {};
   for (const r of rows) out[r.tag] = toReachability(r);
   return out;

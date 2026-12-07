@@ -36,6 +36,20 @@ async function printerIdByTag(tag: string): Promise<string | null> {
   return a?.id ?? null;
 }
 
+/** Resolve a printer tag to {id, status}, or null when the tag is not a printer.
+ *  The live metric helpers below short-circuit when `status === "storage"` so the
+ *  UI doesn't render a stale "Reachable"/"Ready" from pre-storage history. */
+async function printerHandleByTag(
+  tag: string,
+): Promise<{ id: string; status: string } | null> {
+  const [a] = await db
+    .select({ id: assets.id, status: assets.status })
+    .from(assets)
+    .where(and(eq(assets.tag, tag), eq(assets.type, "Printer")))
+    .limit(1);
+  return a ? { id: a.id, status: a.status } : null;
+}
+
 function iso(v: Date | string | null): string | null {
   return v ? (typeof v === "string" ? v : v.toISOString()) : null;
 }
@@ -73,8 +87,11 @@ async function latestProtocolCheck(
 export async function getPrinterNetworkHealth(
   tag: string,
 ): Promise<PrinterNetworkHealth | null> {
-  const assetId = await printerIdByTag(tag);
-  if (!assetId) return null;
+  const h = await printerHandleByTag(tag);
+  if (!h) return null;
+  // Storage printer: skip all live metrics. Panel renders "unknown"/"not checked".
+  if (h.status === "storage") return null;
+  const assetId = h.id;
 
   const [[statusRow], [detailRow], tcp, snmp] = await Promise.all([
     db
