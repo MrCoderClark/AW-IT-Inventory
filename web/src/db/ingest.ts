@@ -344,18 +344,22 @@ export async function ingestScan(payload: IngestPayload): Promise<IngestResult> 
     }
 
     // Reconcile to an existing asset by serial. Capture its type too, so the
-    // ingest can enforce "software only for Computer assets" (spec 15, AC-3).
+    // ingest can enforce "software only for Computer assets" (spec 15, AC-3),
+    // and its status, so a storage-status printer's page counter is not
+    // recorded (spec 14 + storage-printer rule).
     let assetId: string | null = null;
     let assetType: string | null = null;
+    let assetStatus: string | null = null;
     if (serial) {
       const found = await db
-        .select({ id: assets.id, type: assets.type })
+        .select({ id: assets.id, type: assets.type, status: assets.status })
         .from(assets)
         .where(eq(assets.serial, serial))
         .limit(1);
       if (found.length) {
         assetId = found[0].id;
         assetType = found[0].type;
+        assetStatus = found[0].status ?? null;
       }
     }
 
@@ -363,7 +367,7 @@ export async function ingestScan(payload: IngestPayload): Promise<IngestResult> 
     // so `phone_details.mac` is the identity — a phone whose IP changed still links.
     if (!assetId && mac) {
       const byMac = await db
-        .select({ id: assets.id, type: assets.type })
+        .select({ id: assets.id, type: assets.type, status: assets.status })
         .from(assets)
         .innerJoin(phoneDetails, eq(phoneDetails.assetId, assets.id))
         .where(eq(phoneDetails.mac, mac))
@@ -371,6 +375,7 @@ export async function ingestScan(payload: IngestPayload): Promise<IngestResult> 
       if (byMac.length) {
         assetId = byMac[0].id;
         assetType = byMac[0].type;
+        assetStatus = byMac[0].status ?? null;
       }
     }
 
@@ -382,7 +387,7 @@ export async function ingestScan(payload: IngestPayload): Promise<IngestResult> 
     // scan, which then fills in its MAC for subsequent reconciliation (spec 27).
     if (!assetId && ip) {
       const byIp = await db
-        .select({ id: assets.id, type: assets.type })
+        .select({ id: assets.id, type: assets.type, status: assets.status })
         .from(assets)
         .leftJoin(printerDetails, eq(printerDetails.assetId, assets.id))
         .leftJoin(networkDetails, eq(networkDetails.assetId, assets.id))
@@ -400,6 +405,7 @@ export async function ingestScan(payload: IngestPayload): Promise<IngestResult> 
       if (byIp.length) {
         assetId = byIp[0].id;
         assetType = byIp[0].type;
+        assetStatus = byIp[0].status ?? null;
       }
     }
 
@@ -557,8 +563,15 @@ export async function ingestScan(payload: IngestPayload): Promise<IngestResult> 
       // Record today's printer page-counter snapshot (spec 14, AC-2). Rides this
       // existing ingest: any matched printer that returned a numeric life counter
       // updates the one row for today (idempotent per day). Best-effort — a
-      // counter write must never fail the ingest of the machine itself.
-      if (kind === "printer" && typeof pr?.page_count === "number") {
+      // counter write must never fail the ingest of the machine itself. A
+      // storage-status printer is skipped: a boxed spare's page count is frozen
+      // in time, and any reading at its old IP is noise from whichever device
+      // now holds that address.
+      if (
+        kind === "printer" &&
+        typeof pr?.page_count === "number" &&
+        assetStatus !== "storage"
+      ) {
         try {
           await upsertPrinterCounter(assetId, pr.page_count, "scheduled", now);
         } catch (err) {
