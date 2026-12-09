@@ -69,7 +69,8 @@ vi.mock("@/db/index", () => ({
     delete: H.deleteMock,
   },
 }));
-vi.mock("./counters", () => ({ upsertPrinterCounter: vi.fn() }));
+const upsertPrinterCounterMock = vi.hoisted(() => vi.fn());
+vi.mock("./counters", () => ({ upsertPrinterCounter: upsertPrinterCounterMock }));
 vi.mock("./software", () => ({ replaceInstalledSoftware: vi.fn() }));
 vi.mock("./compliance", () => ({ upsertComplianceStatus: vi.fn() }));
 vi.mock("./patches", () => ({ upsertWindowsUpdates: vi.fn() }));
@@ -361,6 +362,32 @@ describe("ingestScan — orphan shadow-row cleanup", () => {
       ],
     });
     expect(H.state.deletes.length).toBe(0);
+  });
+});
+
+describe("ingestScan — printer page-counter snapshot", () => {
+  const printerHost = {
+    ip: "192.168.70.203",
+    device_type: "printer",
+    printer: { serial: "PRN-SN-1", page_count: 12345 },
+  };
+
+  it("records the day's page count when the matched printer is active", async () => {
+    H.state.selectResults = [[{ id: "a-active", type: "Printer", status: "active" }]];
+    await ingestScan({ hosts: [printerHost] });
+    expect(upsertPrinterCounterMock).toHaveBeenCalledTimes(1);
+    expect(upsertPrinterCounterMock).toHaveBeenCalledWith(
+      "a-active",
+      12345,
+      "scheduled",
+      expect.any(Date),
+    );
+  });
+
+  it("skips the page-counter write when the matched printer is in storage", async () => {
+    H.state.selectResults = [[{ id: "a-stored", type: "Printer", status: "storage" }]];
+    await ingestScan({ hosts: [printerHost] });
+    expect(upsertPrinterCounterMock).not.toHaveBeenCalled();
   });
 });
 

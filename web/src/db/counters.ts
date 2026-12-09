@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, desc, eq, lt, sql } from "drizzle-orm";
+import { and, desc, eq, lt, ne, sql } from "drizzle-orm";
 
 import { db } from "./index";
 import { getLocationPathMap } from "./queries";
@@ -135,7 +135,9 @@ export async function getPrinterCounters(
  * Assemble one report row per managed printer for the daily email (AC-4): its
  * target-day total and that day's delta. Every printer is listed; one with no
  * reading for the target day is "no reading", never dropped. `targetDate`
- * defaults to today.
+ * defaults to today. Printers in `storage` are excluded — a boxed spare has no
+ * meaningful daily page count and would always read "no reading", just adding
+ * noise to the admin's inbox.
  */
 export async function assembleCounterReport(
   targetDate: string = todayLocalDate(),
@@ -151,7 +153,7 @@ export async function assembleCounterReport(
       })
       .from(printerDetails)
       .innerJoin(assets, eq(assets.id, printerDetails.assetId))
-      .where(eq(assets.type, "Printer")),
+      .where(and(eq(assets.type, "Printer"), ne(assets.status, "storage"))),
     getLocationPathMap(),
   ]);
 
