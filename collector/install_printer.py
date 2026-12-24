@@ -717,6 +717,23 @@ def _with_session(config: Config, ip: str, do):
                     f"{prof.id} (as {user}): probe exit {probe['exitCode']} {probe['stderr'][:120]}"
                 )
                 continue
+            # WinRM auth succeeded. If the profile asked to be qualified but
+            # neither DNS nor NetBIOS could give us the target's name, SMB would
+            # still send a bare username — which a *domain-joined* target routes
+            # to AD (wrong scope for a local account). Use the COMPUTERNAME the
+            # target just told us so every downstream op (SMB, remote PowerShell)
+            # targets the local SAM explicitly.
+            computer = (probe.get("stdout") or "").strip().splitlines()
+            computer = computer[-1].strip() if computer else ""
+            if (
+                computer
+                and prof.qualify
+                and "\\" not in prof.username
+                and "@" not in prof.username
+            ):
+                prof = prof.model_copy(
+                    update={"username": f"{computer}\\{prof.username}"}
+                )
             return do(session, prof)
         except Exception as e:  # noqa: BLE001 — try the next profile
             attempts.append(f"{prof.id} (as {user}): {type(e).__name__}: {e}")
